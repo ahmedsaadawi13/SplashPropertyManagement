@@ -1,227 +1,151 @@
 <?php
 // FILE: /app/helpers/PaymentHelper.php
+// Rent payment processing. The online gateway is simulated: processOnlinePayment()
+// only logs to /storage/logs/payments_log.txt. Replace it with a real gateway call
+// (Stripe PaymentIntents, Adyen, PayPal...) and keep recordPayment() as is.
 
-class PaymentHelper {
-    protected static $logPath;
+class PaymentHelper
+{
+    const METHODS = 'cash,bank_transfer,check,online';
 
-    public static function init() {
-        self::$logPath = dirname(__DIR__, 2) . '/storage/logs';
+    // Simulated gateway charge. Card numbers ending in 0002 are declined so the
+    // failure path can be exercised. Only the last 4 digits are ever logged.
+    public static function processOnlinePayment($tenantId, $invoiceId, $amount, $currency, $cardNumber)
+    {
+        $digits = preg_replace('/\D/', '', (string) $cardNumber);
+        $last4 = substr($digits, -4);
+        $approved = strlen($digits) >= 12 && strlen($digits) <= 19 && $last4 !== '0002' && MoneyHelper::toCents($amount) > 0;
+        $reference = 'TXN-' . strtoupper(bin2hex(random_bytes(6)));
 
-        if (!file_exists(self::$logPath)) {
-            mkdir(self::$logPath, 0755, true);
-        }
-    }
-
-    public static function processOnlinePayment($leaseId, $amount, $currency, $invoiceId = null, $method = 'online') {
-        self::init();
-
-        $transactionReference = self::generateTransactionReference();
-
-        $logEntry = [
-            'type' => 'online_payment',
-            'timestamp' => date('Y-m-d H:i:s'),
-            'lease_id' => $leaseId,
-            'invoice_id' => $invoiceId,
-            'amount' => $amount,
+        file_put_contents(STORAGE_PATH . '/logs/payments_log.txt', json_encode(array(
+            'timestamp' => gmdate('c'),
+            'tenant_id' => (int) $tenantId,
+            'invoice_id' => (int) $invoiceId,
+            'amount' => MoneyHelper::fromCents(MoneyHelper::toCents($amount)),
             'currency' => $currency,
-            'method' => $method,
-            'transaction_reference' => $transactionReference,
-            'status' => 'success',
-            'ip_address' => $_SERVER['REMOTE_ADDR'] ?? null
-        ];
+            'card_last4' => $last4,
+            'transaction_reference' => $reference,
+            'status' => $approved ? 'approved' : 'declined',
+        )) . PHP_EOL, FILE_APPEND | LOCK_EX);
 
-        $logFile = self::$logPath . '/payments_log.txt';
-        $logLine = json_encode($logEntry) . PHP_EOL;
-        file_put_contents($logFile, $logLine, FILE_APPEND);
-
-        return [
-            'success' => true,
-            'transaction_reference' => $transactionReference,
-            'message' => 'Payment processed successfully'
-        ];
+        return array(
+            'success' => $approved,
+            'transaction_reference' => $approved ? $reference : null,
+            'message' => $approved ? 'Payment approved' : 'The card was declined.',
+        );
     }
 
-    public static function processRefund($paymentId, $amount, $currency) {
-        self::init();
-
-        $refundReference = 'REF-' . self::generateTransactionReference();
-
-        $logEntry = [
-            'type' => 'refund',
-            'timestamp' => date('Y-m-d H:i:s'),
-            'payment_id' => $paymentId,
-            'amount' => $amount,
-            'currency' => $currency,
-            'refund_reference' => $refundReference,
-            'status' => 'success',
-            'ip_address' => $_SERVER['REMOTE_ADDR'] ?? null
-        ];
-
-        $logFile = self::$logPath . '/payments_log.txt';
-        $logLine = json_encode($logEntry) . PHP_EOL;
-        file_put_contents($logFile, $logLine, FILE_APPEND);
-
-        return [
-            'success' => true,
-            'refund_reference' => $refundReference,
-            'message' => 'Refund processed successfully'
-        ];
-    }
-
-    protected static function generateTransactionReference() {
-        return 'TXN-' . strtoupper(uniqid()) . '-' . time();
-    }
-
-    public static function calculateLateFee($amount, $feeType, $feeValue) {
-        if ($feeType === 'none') {
-            return 0;
-        }
-
-        if ($feeType === 'fixed') {
-            return $feeValue;
-        }
-
-        if ($feeType === 'percentage') {
-            return MoneyHelper::calculatePercentage($amount, $feeValue);
-        }
-
-        return 0;
-    }
-
-    public static function getPaymentMethods() {
-        return [
-            'cash' => 'Cash',
-            'bank_transfer' => 'Bank Transfer',
-            'check' => 'Check',
-            'online' => 'Online Payment',
-            'card' => 'Credit/Debit Card'
-        ];
-    }
-
-    public static function verifyPayment($transactionReference) {
-        self::init();
-
-        $logFile = self::$logPath . '/payments_log.txt';
-
-        if (!file_exists($logFile)) {
-            return false;
-        }
-
-        $lines = file($logFile);
-
-        foreach ($lines as $line) {
-            $entry = json_decode($line, true);
-            if (isset($entry['transaction_reference']) && $entry['transaction_reference'] === $transactionReference) {
-                return $entry;
-            }
-        }
-
-        return false;
-    }
-
-    public static function recordPayment($leaseId, $tenantId, $propertyId, $unitId, $amount, $currency, $method, $reference, $invoiceId = null) {
+    // Charges the card and records the payment atomically against one invoice.
+    public static function payInvoiceOnline($tenantId, $invoiceId, $amount, $cardNumber)
+    {
+        $db = Database::getInstance();
+        $db->beginTransaction();
         try {
-            $db = Database::getInstance()->getConnection();
-
-            $tenantIdFromSession = Session::get('tenant_id');
-
-            $stmt = $db->prepare("
-                INSERT INTO payments_lease
-                (tenant_id, lease_id, property_id, unit_id, tenant_id, invoice_id, payment_date, amount, currency, method, reference_number, created_at, updated_at)
-                VALUES
-                (:tenant_id, :lease_id, :property_id, :unit_id, :tenant_entity_id, :invoice_id, NOW(), :amount, :currency, :method, :reference, NOW(), NOW())
-            ");
-
-            $stmt->execute([
-                ':tenant_id' => $tenantIdFromSession,
-                ':lease_id' => $leaseId,
-                ':property_id' => $propertyId,
-                ':unit_id' => $unitId,
-                ':tenant_entity_id' => $tenantId,
-                ':invoice_id' => $invoiceId,
-                ':amount' => $amount,
-                ':currency' => $currency,
-                ':method' => $method,
-                ':reference' => $reference
-            ]);
-
-            $paymentId = $db->lastInsertId();
-
-            if ($invoiceId) {
-                self::applyPaymentToInvoice($paymentId, $invoiceId, $amount);
+            $invoice = self::lockPayableInvoice($tenantId, $invoiceId, $amount);
+            $charge = self::processOnlinePayment($tenantId, $invoiceId, $amount, $invoice['currency'], $cardNumber);
+            if (!$charge['success']) {
+                throw new DomainException($charge['message']);
             }
-
-            NotificationHelper::notifyPaymentReceived($paymentId);
-
-            return $paymentId;
+            $paymentId = self::insertPayment($tenantId, $invoice, $amount, 'online', $charge['transaction_reference'], gmdate('Y-m-d'), 'Online payment via tenant portal');
+            $db->commit();
         } catch (Exception $e) {
-            error_log("Failed to record payment: " . $e->getMessage());
-            return false;
+            $db->rollback();
+            throw $e;
         }
+        NotificationHelper::paymentReceived($tenantId, $paymentId);
+        return $paymentId;
     }
 
-    protected static function applyPaymentToInvoice($paymentId, $invoiceId, $amount) {
-        try {
-            $db = Database::getInstance()->getConnection();
-
-            $stmt = $db->prepare("
-                INSERT INTO payment_applications (tenant_id, payment_id, invoice_id, amount_applied, created_at)
-                VALUES (:tenant_id, :payment_id, :invoice_id, :amount, NOW())
-            ");
-
-            $stmt->execute([
-                ':tenant_id' => Session::get('tenant_id'),
-                ':payment_id' => $paymentId,
-                ':invoice_id' => $invoiceId,
-                ':amount' => $amount
-            ]);
-
-            self::updateInvoiceStatus($invoiceId);
-
-            return true;
-        } catch (Exception $e) {
-            error_log("Failed to apply payment to invoice: " . $e->getMessage());
-            return false;
+    // Records an offline payment (cash, check, transfer) entered by staff.
+    public static function recordPayment($tenantId, $invoiceId, $amount, $method, $reference, $paymentDate, $notes = null)
+    {
+        if (!in_array($method, explode(',', self::METHODS), true)) {
+            throw new DomainException('Invalid payment method.');
         }
+        $db = Database::getInstance();
+        $db->beginTransaction();
+        try {
+            $invoice = self::lockPayableInvoice($tenantId, $invoiceId, $amount);
+            $paymentId = self::insertPayment($tenantId, $invoice, $amount, $method, $reference, $paymentDate, $notes);
+            $db->commit();
+        } catch (Exception $e) {
+            $db->rollback();
+            throw $e;
+        }
+        NotificationHelper::paymentReceived($tenantId, $paymentId);
+        return $paymentId;
     }
 
-    protected static function updateInvoiceStatus($invoiceId) {
-        try {
-            $db = Database::getInstance()->getConnection();
-
-            $stmt = $db->prepare("
-                SELECT i.total_amount, COALESCE(SUM(pa.amount_applied), 0) as paid_amount
-                FROM invoices i
-                LEFT JOIN payment_applications pa ON i.id = pa.invoice_id
-                WHERE i.id = :invoice_id
-                GROUP BY i.id
-            ");
-
-            $stmt->execute([':invoice_id' => $invoiceId]);
-            $result = $stmt->fetch();
-
-            if ($result) {
-                $totalAmount = $result['total_amount'];
-                $paidAmount = $result['paid_amount'];
-
-                $status = 'issued';
-                if (bccomp($paidAmount, 0, 2) > 0 && bccomp($paidAmount, $totalAmount, 2) < 0) {
-                    $status = 'partially_paid';
-                } elseif (bccomp($paidAmount, $totalAmount, 2) >= 0) {
-                    $status = 'paid';
-                }
-
-                $updateStmt = $db->prepare("UPDATE invoices SET status = :status WHERE id = :invoice_id");
-                $updateStmt->execute([
-                    ':status' => $status,
-                    ':invoice_id' => $invoiceId
-                ]);
-            }
-
-            return true;
-        } catch (Exception $e) {
-            error_log("Failed to update invoice status: " . $e->getMessage());
-            return false;
+    // SELECT ... FOR UPDATE serialises concurrent payments on the same invoice,
+    // so two payments can never push it past its total.
+    protected static function lockPayableInvoice($tenantId, $invoiceId, $amount)
+    {
+        $pdo = Database::getInstance()->getConnection();
+        $stmt = $pdo->prepare('SELECT * FROM invoices WHERE id = :id AND tenant_id = :t FOR UPDATE');
+        $stmt->execute(array(':id' => $invoiceId, ':t' => $tenantId));
+        $invoice = $stmt->fetch();
+        if (!$invoice) {
+            throw new DomainException('Invoice not found.');
         }
+        if (!in_array($invoice['status'], array('issued', 'partially_paid'), true)) {
+            throw new DomainException('This invoice is not open for payment.');
+        }
+        if (!$invoice['lease_id']) {
+            throw new DomainException('Only lease invoices can be paid here.');
+        }
+        $cents = MoneyHelper::toCents($amount);
+        $balance = MoneyHelper::toCents($invoice['total_amount']) - MoneyHelper::toCents($invoice['amount_paid']);
+        if ($cents <= 0) {
+            throw new DomainException('Payment amount must be greater than zero.');
+        }
+        if ($cents > $balance) {
+            throw new DomainException('Payment exceeds the outstanding balance of ' . MoneyHelper::format(MoneyHelper::fromCents($balance), $invoice['currency']) . '.');
+        }
+        return $invoice;
+    }
+
+    protected static function insertPayment($tenantId, $invoice, $amount, $method, $reference, $paymentDate, $notes)
+    {
+        $pdo = Database::getInstance()->getConnection();
+        $amount = MoneyHelper::fromCents(MoneyHelper::toCents($amount));
+        $now = gmdate('Y-m-d H:i:s');
+
+        $stmt = $pdo->prepare('INSERT INTO payments_lease (tenant_id, lease_id, property_id, unit_id, tenant_renter_id, invoice_id, payment_date, amount, currency, method, reference_number, notes, created_at, updated_at)
+                               VALUES (:t, :lease, :prop, :unit, :renter, :inv, :date, :amount, :cur, :method, :ref, :notes, :now, :now2)');
+        $stmt->execute(array(
+            ':t' => $tenantId, ':lease' => $invoice['lease_id'], ':prop' => $invoice['property_id'], ':unit' => $invoice['unit_id'],
+            ':renter' => $invoice['tenant_renter_id'], ':inv' => $invoice['id'], ':date' => $paymentDate, ':amount' => $amount,
+            ':cur' => $invoice['currency'], ':method' => $method, ':ref' => $reference, ':notes' => $notes, ':now' => $now, ':now2' => $now,
+        ));
+        $paymentId = (int) $pdo->lastInsertId();
+
+        $pdo->prepare('INSERT INTO payment_applications (tenant_id, payment_id, invoice_id, amount_applied, created_at) VALUES (:t, :p, :i, :a, :now)')
+            ->execute(array(':t' => $tenantId, ':p' => $paymentId, ':i' => $invoice['id'], ':a' => $amount, ':now' => $now));
+
+        $newPaid = MoneyHelper::add($invoice['amount_paid'], $amount);
+        $status = MoneyHelper::compare($newPaid, $invoice['total_amount']) >= 0 ? 'paid' : 'partially_paid';
+        $pdo->prepare('UPDATE invoices SET amount_paid = :paid, status = :s, updated_at = :now WHERE id = :id AND tenant_id = :t')
+            ->execute(array(':paid' => $newPaid, ':s' => $status, ':now' => $now, ':id' => $invoice['id'], ':t' => $tenantId));
+
+        if ($invoice['rent_schedule_id']) {
+            // A schedule row stays "overdue" while any balance remains past its due date.
+            $scheduleStatus = $status === 'partially_paid' && $invoice['due_date'] < gmdate('Y-m-d') ? 'overdue' : $status;
+            $pdo->prepare('UPDATE rent_schedules SET status = :s, updated_at = :now WHERE id = :id AND tenant_id = :t')
+                ->execute(array(':s' => $scheduleStatus, ':now' => $now, ':id' => $invoice['rent_schedule_id'], ':t' => $tenantId));
+        }
+
+        GlTransaction::post($tenantId, $paymentDate, 'Payment ' . $reference . ' for ' . $invoice['invoice_number'], '1000', '1100', $amount, array(
+            'property_id' => $invoice['property_id'], 'unit_id' => $invoice['unit_id'], 'lease_id' => $invoice['lease_id'],
+        ), 'payment', $paymentId);
+
+        ActivityLog::record($tenantId, Auth::id(), 'payment', $paymentId, 'created',
+            'Payment of ' . MoneyHelper::format($amount, $invoice['currency']) . ' (' . $method . ') applied to ' . $invoice['invoice_number']);
+
+        return $paymentId;
+    }
+
+    public static function methodOptions()
+    {
+        return array('cash' => 'Cash', 'bank_transfer' => 'Bank transfer', 'check' => 'Check', 'online' => 'Online');
     }
 }

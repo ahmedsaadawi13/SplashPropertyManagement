@@ -1,214 +1,217 @@
 <?php
 // FILE: /app/helpers/NotificationHelper.php
+// Email and SMS are simulated by appending JSON lines to /storage/logs. Swap
+// sendEmail()/sendSms() for a real provider (SMTP, SES, Twilio...) in production.
+// In-app notifications are stored in the notifications table.
 
-class NotificationHelper {
-    protected static $logPath;
-
-    public static function init() {
-        self::$logPath = dirname(__DIR__, 2) . '/storage/logs';
-
-        if (!file_exists(self::$logPath)) {
-            mkdir(self::$logPath, 0755, true);
-        }
-    }
-
-    public static function sendEmail($to, $subject, $body, $from = null) {
-        self::init();
-
-        if (!$from) {
-            $from = $_ENV['MAIL_FROM'] ?? 'noreply@splashproperty.com';
-        }
-
-        $logEntry = [
-            'type' => 'email',
-            'timestamp' => date('Y-m-d H:i:s'),
-            'to' => $to,
-            'from' => $from,
-            'subject' => $subject,
-            'body' => $body
-        ];
-
-        $logFile = self::$logPath . '/email_log.txt';
-        $logLine = json_encode($logEntry) . PHP_EOL;
-        file_put_contents($logFile, $logLine, FILE_APPEND);
-
-        return true;
-    }
-
-    public static function sendSms($to, $message) {
-        self::init();
-
-        $logEntry = [
-            'type' => 'sms',
-            'timestamp' => date('Y-m-d H:i:s'),
-            'to' => $to,
-            'message' => $message
-        ];
-
-        $logFile = self::$logPath . '/sms_log.txt';
-        $logLine = json_encode($logEntry) . PHP_EOL;
-        file_put_contents($logFile, $logLine, FILE_APPEND);
-
-        return true;
-    }
-
-    public static function createNotification($userId, $tenantId, $type, $title, $message) {
-        try {
-            $db = Database::getInstance()->getConnection();
-            $stmt = $db->prepare("
-                INSERT INTO notifications (tenant_id, user_id, type, title, message, is_read, created_at)
-                VALUES (:tenant_id, :user_id, :type, :title, :message, 0, NOW())
-            ");
-
-            $stmt->execute([
-                ':tenant_id' => $tenantId,
-                ':user_id' => $userId,
-                ':type' => $type,
-                ':title' => $title,
-                ':message' => $message
-            ]);
-
-            return true;
-        } catch (Exception $e) {
-            error_log("Failed to create notification: " . $e->getMessage());
+class NotificationHelper
+{
+    public static function sendEmail($to, $subject, $body)
+    {
+        if (!$to || filter_var($to, FILTER_VALIDATE_EMAIL) === false) {
             return false;
         }
+        return self::log('email_log.txt', array(
+            'to' => $to,
+            'from' => env('MAIL_FROM', 'noreply@splashproperty.example'),
+            'subject' => str_replace(array("\r", "\n"), ' ', $subject),
+            'body' => $body,
+        ));
     }
 
-    public static function notifyLeaseStarting($leaseId, $daysUntil = 7) {
-        $db = Database::getInstance()->getConnection();
-
-        $stmt = $db->prepare("
-            SELECT l.*, t.email as tenant_email, t.primary_contact_name,
-                   u.email as portal_user_email, p.name as property_name, un.unit_number
-            FROM leases l
-            JOIN tenants t ON l.tenant_id = t.id
-            LEFT JOIN users u ON t.tenant_portal_user_id = u.id
-            JOIN properties p ON l.property_id = p.id
-            JOIN units un ON l.unit_id = un.id
-            WHERE l.id = :lease_id
-        ");
-
-        $stmt->execute([':lease_id' => $leaseId]);
-        $lease = $stmt->fetch();
-
-        if ($lease) {
-            $subject = "Your lease is starting soon";
-            $body = "Dear {$lease['primary_contact_name']},\n\n";
-            $body .= "Your lease for {$lease['property_name']} - Unit {$lease['unit_number']} ";
-            $body .= "will start on " . DateTimeHelper::formatDateForDisplay($lease['start_date']) . ".\n\n";
-            $body .= "Please contact us if you have any questions.\n\n";
-            $body .= "Best regards,\nSplashProperty Management";
-
-            $email = $lease['portal_user_email'] ?? $lease['tenant_email'];
-            return self::sendEmail($email, $subject, $body);
+    public static function sendSms($to, $text)
+    {
+        if (!$to) {
+            return false;
         }
-
-        return false;
+        return self::log('sms_log.txt', array('to' => preg_replace('/[^0-9+]/', '', $to), 'message' => mb_substr($text, 0, 480)));
     }
 
-    public static function notifyLeaseEnding($leaseId, $daysUntil = 30) {
+    public static function notify($tenantId, $userId, $type, $title, $message)
+    {
         $db = Database::getInstance()->getConnection();
-
-        $stmt = $db->prepare("
-            SELECT l.*, t.email as tenant_email, t.primary_contact_name,
-                   u.email as portal_user_email, p.name as property_name, un.unit_number
-            FROM leases l
-            JOIN tenants t ON l.tenant_id = t.id
-            LEFT JOIN users u ON t.tenant_portal_user_id = u.id
-            JOIN properties p ON l.property_id = p.id
-            JOIN units un ON l.unit_id = un.id
-            WHERE l.id = :lease_id
-        ");
-
-        $stmt->execute([':lease_id' => $leaseId]);
-        $lease = $stmt->fetch();
-
-        if ($lease) {
-            $subject = "Your lease is expiring soon";
-            $body = "Dear {$lease['primary_contact_name']},\n\n";
-            $body .= "Your lease for {$lease['property_name']} - Unit {$lease['unit_number']} ";
-            $body .= "will expire on " . DateTimeHelper::formatDateForDisplay($lease['end_date']) . ".\n\n";
-            $body .= "Please contact us to discuss renewal options.\n\n";
-            $body .= "Best regards,\nSplashProperty Management";
-
-            $email = $lease['portal_user_email'] ?? $lease['tenant_email'];
-            return self::sendEmail($email, $subject, $body);
-        }
-
-        return false;
+        $stmt = $db->prepare('INSERT INTO notifications (tenant_id, user_id, type, title, message, is_read, created_at)
+                              VALUES (:t, :u, :type, :title, :msg, 0, UTC_TIMESTAMP())');
+        $stmt->execute(array(':t' => $tenantId, ':u' => $userId, ':type' => $type, ':title' => mb_substr($title, 0, 255), ':msg' => $message));
     }
 
-    public static function notifyRentDue($invoiceId) {
+    public static function notifyRoles($tenantId, $roles, $type, $title, $message)
+    {
         $db = Database::getInstance()->getConnection();
-
-        $stmt = $db->prepare("
-            SELECT i.*, t.email as tenant_email, t.primary_contact_name,
-                   u.email as portal_user_email, p.name as property_name, un.unit_number
-            FROM invoices i
-            JOIN tenants t ON i.tenant_id = t.id
-            LEFT JOIN users u ON t.tenant_portal_user_id = u.id
-            JOIN properties p ON i.property_id = p.id
-            JOIN units un ON i.unit_id = un.id
-            WHERE i.id = :invoice_id
-        ");
-
-        $stmt->execute([':invoice_id' => $invoiceId]);
-        $invoice = $stmt->fetch();
-
-        if ($invoice) {
-            $subject = "Rent Invoice #{$invoice['invoice_number']}";
-            $body = "Dear {$invoice['primary_contact_name']},\n\n";
-            $body .= "Your rent payment of " . MoneyHelper::format($invoice['total_amount'], $invoice['currency']) . " ";
-            $body .= "is due on " . DateTimeHelper::formatDateForDisplay($invoice['due_date']) . ".\n\n";
-            $body .= "Property: {$invoice['property_name']} - Unit {$invoice['unit_number']}\n";
-            $body .= "Invoice Number: {$invoice['invoice_number']}\n\n";
-            $body .= "Please log in to your tenant portal to make a payment.\n\n";
-            $body .= "Best regards,\nSplashProperty Management";
-
-            $email = $invoice['portal_user_email'] ?? $invoice['tenant_email'];
-            return self::sendEmail($email, $subject, $body);
+        $in = implode(',', array_fill(0, count($roles), '?'));
+        $stmt = $db->prepare("SELECT id, email FROM users WHERE tenant_id = ? AND is_active = 1 AND role IN ($in)");
+        $stmt->execute(array_merge(array($tenantId), $roles));
+        foreach ($stmt->fetchAll() as $user) {
+            self::notify($tenantId, $user['id'], $type, $title, $message);
+            self::sendEmail($user['email'], $title, $message);
         }
-
-        return false;
     }
 
-    public static function notifyPaymentReceived($paymentId) {
+    // ---- Domain events -------------------------------------------------------
+
+    public static function invoiceIssued($tenantId, $invoiceId)
+    {
+        $inv = self::invoiceContext($tenantId, $invoiceId);
+        if (!$inv) {
+            return;
+        }
+        $title = 'Rent invoice ' . $inv['invoice_number'] . ' issued';
+        $msg = 'Invoice ' . $inv['invoice_number'] . ' for ' . MoneyHelper::format($inv['total_amount'], $inv['currency'])
+            . ' (' . $inv['property_name'] . ' ' . $inv['unit_number'] . ') is due on ' . DateTimeHelper::formatDate($inv['due_date']) . '.';
+        self::toRenter($tenantId, $inv, 'invoice_issued', $title, $msg);
+    }
+
+    public static function rentOverdue($tenantId, $invoiceId)
+    {
+        $inv = self::invoiceContext($tenantId, $invoiceId);
+        if (!$inv) {
+            return;
+        }
+        $balance = MoneyHelper::subtract($inv['total_amount'], $inv['amount_paid']);
+        $title = 'Late notice: invoice ' . $inv['invoice_number'] . ' is overdue';
+        $msg = 'Your balance of ' . MoneyHelper::format($balance, $inv['currency']) . ' was due on '
+            . DateTimeHelper::formatDate($inv['due_date']) . '. Please pay as soon as possible to avoid late fees.';
+        self::toRenter($tenantId, $inv, 'rent_overdue', $title, $msg);
+        self::sendSms($inv['renter_phone'], $title);
+    }
+
+    public static function paymentReceived($tenantId, $paymentId)
+    {
         $db = Database::getInstance()->getConnection();
-
-        $stmt = $db->prepare("
-            SELECT p.*, t.email as tenant_email, t.primary_contact_name,
-                   u.email as portal_user_email
-            FROM payments_lease p
-            JOIN tenants t ON p.tenant_id = t.id
-            LEFT JOIN users u ON t.tenant_portal_user_id = u.id
-            WHERE p.id = :payment_id
-        ");
-
-        $stmt->execute([':payment_id' => $paymentId]);
-        $payment = $stmt->fetch();
-
-        if ($payment) {
-            $subject = "Payment Received - Confirmation";
-            $body = "Dear {$payment['primary_contact_name']},\n\n";
-            $body .= "We have received your payment of " . MoneyHelper::format($payment['amount'], $payment['currency']) . ".\n\n";
-            $body .= "Payment Date: " . DateTimeHelper::formatDateForDisplay($payment['payment_date']) . "\n";
-            $body .= "Reference Number: {$payment['reference_number']}\n\n";
-            $body .= "Thank you for your payment.\n\n";
-            $body .= "Best regards,\nSplashProperty Management";
-
-            $email = $payment['portal_user_email'] ?? $payment['tenant_email'];
-            return self::sendEmail($email, $subject, $body);
+        $stmt = $db->prepare('SELECT p.*, r.primary_contact_name, r.email AS renter_email, r.tenant_portal_user_id
+                              FROM payments_lease p JOIN tenant_renters r ON r.id = p.tenant_renter_id
+                              WHERE p.id = :id AND p.tenant_id = :t');
+        $stmt->execute(array(':id' => $paymentId, ':t' => $tenantId));
+        $p = $stmt->fetch();
+        if (!$p) {
+            return;
         }
-
-        return false;
+        $title = 'Payment received';
+        $msg = 'We received your payment of ' . MoneyHelper::format($p['amount'], $p['currency'])
+            . ' on ' . DateTimeHelper::formatDate($p['payment_date']) . ' (ref ' . $p['reference_number'] . '). Thank you.';
+        self::toRenter($tenantId, $p, 'payment_received', $title, $msg);
+        self::notifyRoles($tenantId, array('accountant'), 'payment_received', 'Payment received from ' . $p['primary_contact_name'],
+            MoneyHelper::format($p['amount'], $p['currency']) . ' via ' . $p['method'] . '.');
     }
 
-    public static function notifyMaintenanceRequest($requestId) {
-        return true;
+    public static function leaseStartingSoon($tenantId, $leaseId)
+    {
+        $l = self::leaseContext($tenantId, $leaseId);
+        if ($l) {
+            self::toRenter($tenantId, $l, 'lease_starting', 'Your lease starts soon',
+                'Your lease for ' . $l['property_name'] . ' ' . $l['unit_number'] . ' starts on ' . DateTimeHelper::formatDate($l['start_date']) . '.');
+        }
     }
 
-    public static function notifyMaintenanceUpdate($requestId, $updateMessage) {
-        return true;
+    public static function leaseEndingSoon($tenantId, $leaseId)
+    {
+        $l = self::leaseContext($tenantId, $leaseId);
+        if (!$l) {
+            return;
+        }
+        $msg = 'Lease ' . $l['lease_number'] . ' for ' . $l['property_name'] . ' ' . $l['unit_number'] . ' ends on ' . DateTimeHelper::formatDate($l['end_date']) . '.';
+        self::toRenter($tenantId, $l, 'lease_ending', 'Your lease ends soon', $msg . ' Contact us to discuss renewal.');
+        self::notifyRoles($tenantId, array('tenant_admin', 'property_manager'), 'lease_ending', 'Lease ending soon', $msg);
+    }
+
+    public static function maintenanceCreated($tenantId, $requestId)
+    {
+        $m = self::maintenanceContext($tenantId, $requestId);
+        if ($m) {
+            self::notifyRoles($tenantId, array('tenant_admin', 'property_manager'), 'maintenance_new',
+                'New ' . $m['priority'] . ' maintenance request', $m['title'] . ' (' . $m['property_name'] . ($m['unit_number'] ? ' ' . $m['unit_number'] : '') . ')');
+        }
+    }
+
+    public static function maintenanceStatusChanged($tenantId, $requestId)
+    {
+        $m = self::maintenanceContext($tenantId, $requestId);
+        if ($m && $m['tenant_renter_id']) {
+            self::toRenter($tenantId, $m, 'maintenance_updated', 'Maintenance request updated',
+                'Your request "' . $m['title'] . '" is now ' . str_replace('_', ' ', $m['status']) . '.');
+        }
+    }
+
+    public static function workOrderAssigned($tenantId, $userId, $workOrderId)
+    {
+        if ($userId) {
+            self::notify($tenantId, $userId, 'work_order_assigned', 'Work order #' . (int) $workOrderId . ' assigned to you', 'Open the maintenance section for details.');
+        }
+    }
+
+    public static function ownerStatementReady($tenantId, $statementId)
+    {
+        $db = Database::getInstance()->getConnection();
+        $stmt = $db->prepare('SELECT s.*, o.email, o.name, o.portal_user_id FROM owner_statements s JOIN owners o ON o.id = s.owner_id
+                              WHERE s.id = :id AND s.tenant_id = :t');
+        $stmt->execute(array(':id' => $statementId, ':t' => $tenantId));
+        $s = $stmt->fetch();
+        if (!$s) {
+            return;
+        }
+        $title = 'Owner statement ready';
+        $msg = 'Your statement for ' . DateTimeHelper::formatDate($s['period_start_date']) . ' - ' . DateTimeHelper::formatDate($s['period_end_date'])
+            . ' is ready. Net income: ' . MoneyHelper::format($s['net_income'], $s['currency']) . '.';
+        if ($s['portal_user_id']) {
+            self::notify($tenantId, $s['portal_user_id'], 'owner_statement', $title, $msg);
+        }
+        self::sendEmail($s['email'], $title, $msg);
+    }
+
+    // ---- Internals -----------------------------------------------------------
+
+    protected static function toRenter($tenantId, $row, $type, $title, $msg)
+    {
+        if (!empty($row['tenant_portal_user_id'])) {
+            self::notify($tenantId, $row['tenant_portal_user_id'], $type, $title, $msg);
+        }
+        $name = isset($row['primary_contact_name']) ? $row['primary_contact_name'] : 'tenant';
+        self::sendEmail(isset($row['renter_email']) ? $row['renter_email'] : null, $title, "Dear $name,\n\n$msg\n\nSplashProperty");
+    }
+
+    protected static function invoiceContext($tenantId, $invoiceId)
+    {
+        $db = Database::getInstance()->getConnection();
+        $stmt = $db->prepare('SELECT i.*, r.primary_contact_name, r.email AS renter_email, r.phone AS renter_phone, r.tenant_portal_user_id,
+                                     p.name AS property_name, u.unit_number
+                              FROM invoices i
+                              JOIN tenant_renters r ON r.id = i.tenant_renter_id
+                              JOIN properties p ON p.id = i.property_id
+                              JOIN units u ON u.id = i.unit_id
+                              WHERE i.id = :id AND i.tenant_id = :t');
+        $stmt->execute(array(':id' => $invoiceId, ':t' => $tenantId));
+        return $stmt->fetch();
+    }
+
+    protected static function leaseContext($tenantId, $leaseId)
+    {
+        $db = Database::getInstance()->getConnection();
+        $stmt = $db->prepare('SELECT l.*, r.primary_contact_name, r.email AS renter_email, r.tenant_portal_user_id, p.name AS property_name, u.unit_number
+                              FROM leases l
+                              JOIN tenant_renters r ON r.id = l.tenant_renter_id
+                              JOIN properties p ON p.id = l.property_id
+                              JOIN units u ON u.id = l.unit_id
+                              WHERE l.id = :id AND l.tenant_id = :t');
+        $stmt->execute(array(':id' => $leaseId, ':t' => $tenantId));
+        return $stmt->fetch();
+    }
+
+    protected static function maintenanceContext($tenantId, $requestId)
+    {
+        $db = Database::getInstance()->getConnection();
+        $stmt = $db->prepare('SELECT m.*, p.name AS property_name, u.unit_number, r.primary_contact_name, r.email AS renter_email, r.tenant_portal_user_id
+                              FROM maintenance_requests m
+                              JOIN properties p ON p.id = m.property_id
+                              LEFT JOIN units u ON u.id = m.unit_id
+                              LEFT JOIN tenant_renters r ON r.id = m.tenant_renter_id
+                              WHERE m.id = :id AND m.tenant_id = :t');
+        $stmt->execute(array(':id' => $requestId, ':t' => $tenantId));
+        return $stmt->fetch();
+    }
+
+    protected static function log($file, $entry)
+    {
+        $entry = array('timestamp' => gmdate('c')) + $entry;
+        return file_put_contents(STORAGE_PATH . '/logs/' . $file, json_encode($entry) . PHP_EOL, FILE_APPEND | LOCK_EX) !== false;
     }
 }

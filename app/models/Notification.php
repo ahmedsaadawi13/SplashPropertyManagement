@@ -1,46 +1,31 @@
 <?php
 // FILE: /app/models/Notification.php
 
-class Notification extends Model {
+class Notification extends Model
+{
     protected $table = 'notifications';
-    protected $timestamps = false;
+    protected $timestamps = 'created';
+    protected $fillable = array('user_id', 'type', 'title', 'message', 'is_read');
 
-    public function getUnread($userId) {
-        $sql = "SELECT * FROM notifications
-                WHERE user_id = :user_id
-                AND tenant_id = :tenant_id
-                AND is_read = 0
-                ORDER BY created_at DESC";
-
-        $stmt = $this->query($sql, [
-            ':user_id' => $userId,
-            ':tenant_id' => $this->getCurrentTenantId()
-        ]);
-
-        return $stmt->fetchAll();
+    public function forUser($userId, $limit = 50)
+    {
+        return $this->all(array('user_id' => $userId), 'id DESC', $limit);
     }
 
-    public function markAsRead($id) {
-        $sql = "UPDATE notifications SET is_read = 1, read_at = NOW()
-                WHERE id = :id AND tenant_id = :tenant_id";
-
-        $stmt = $this->query($sql, [
-            ':id' => $id,
-            ':tenant_id' => $this->getCurrentTenantId()
-        ]);
-
-        return $stmt->rowCount() > 0;
+    public function unreadCount($userId)
+    {
+        return $this->count(array('user_id' => $userId, 'is_read' => 0));
     }
 
-    public function markAllAsRead($userId) {
-        $sql = "UPDATE notifications SET is_read = 1, read_at = NOW()
-                WHERE user_id = :user_id AND tenant_id = :tenant_id AND is_read = 0";
+    public function markRead($id, $userId)
+    {
+        $this->query('UPDATE notifications SET is_read = 1, read_at = UTC_TIMESTAMP() WHERE id = :id AND user_id = :u AND tenant_id = :t',
+            array(':id' => $id, ':u' => $userId, ':t' => $this->tenantId()));
+    }
 
-        $stmt = $this->query($sql, [
-            ':user_id' => $userId,
-            ':tenant_id' => $this->getCurrentTenantId()
-        ]);
-
-        return $stmt->rowCount();
+    public function markAllRead($userId)
+    {
+        $this->query('UPDATE notifications SET is_read = 1, read_at = UTC_TIMESTAMP() WHERE user_id = :u AND tenant_id = :t AND is_read = 0',
+            array(':u' => $userId, ':t' => $this->tenantId()));
     }
 }

@@ -1,0 +1,3 @@
+# FILE: /storage/.htaccess
+# Uploaded files are served only through controllers. Never expose this directory.
+Require all denied

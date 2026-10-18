@@ -1,135 +1,93 @@
 <?php
 // FILE: /app/helpers/DateTimeHelper.php
+// DATETIME columns are UTC and are converted to the tenant's timezone for display.
+// DATE columns (due dates, lease terms) are calendar dates and are never shifted.
 
-class DateTimeHelper {
-    public static function now($timezone = 'UTC') {
-        $dt = new DateTime('now', new DateTimeZone($timezone));
-        return $dt->format('Y-m-d H:i:s');
+class DateTimeHelper
+{
+    public static function nowUtc()
+    {
+        return gmdate('Y-m-d H:i:s');
     }
 
-    public static function today($timezone = 'UTC') {
-        $dt = new DateTime('now', new DateTimeZone($timezone));
+    // "Today" in the tenant's timezone, used for business dates such as due dates.
+    public static function today($timezone = null)
+    {
+        $dt = new DateTime('now', new DateTimeZone($timezone ?: Auth::timezone()));
         return $dt->format('Y-m-d');
     }
 
-    public static function format($datetime, $format = 'Y-m-d H:i:s', $fromTimezone = 'UTC', $toTimezone = null) {
-        if (!$datetime) {
+    public static function toLocal($utcDatetime, $format = 'M j, Y g:i A', $timezone = null)
+    {
+        if (!$utcDatetime) {
             return '';
         }
-
         try {
-            $dt = new DateTime($datetime, new DateTimeZone($fromTimezone));
-
-            if ($toTimezone) {
-                $dt->setTimezone(new DateTimeZone($toTimezone));
-            }
-
+            $dt = new DateTime($utcDatetime, new DateTimeZone('UTC'));
+            $dt->setTimezone(new DateTimeZone($timezone ?: Auth::timezone()));
             return $dt->format($format);
         } catch (Exception $e) {
-            return $datetime;
+            return (string) $utcDatetime;
         }
     }
 
-    public static function toUserTimezone($datetime, $timezone = null) {
-        if (!$timezone) {
-            $timezone = Session::get('timezone', 'UTC');
+    public static function formatDate($date, $format = 'M j, Y')
+    {
+        if (!$date) {
+            return '';
         }
-
-        return self::format($datetime, 'Y-m-d H:i:s', 'UTC', $timezone);
+        $dt = DateTime::createFromFormat('!Y-m-d', substr($date, 0, 10));
+        return $dt ? $dt->format($format) : (string) $date;
     }
 
-    public static function toUTC($datetime, $fromTimezone) {
-        return self::format($datetime, 'Y-m-d H:i:s', $fromTimezone, 'UTC');
+    public static function addMonths($date, $months)
+    {
+        // Clamp to month end so Jan 31 + 1 month = Feb 28/29, not Mar 3.
+        $dt = DateTime::createFromFormat('!Y-m-d', $date);
+        $day = (int) $dt->format('d');
+        $dt->modify('first day of this month')->modify(($months >= 0 ? '+' : '') . $months . ' months');
+        $dt->setDate((int) $dt->format('Y'), (int) $dt->format('m'), min($day, (int) $dt->format('t')));
+        return $dt->format('Y-m-d');
     }
 
-    public static function formatForDisplay($datetime, $timezone = null) {
-        if (!$timezone) {
-            $timezone = Session::get('timezone', 'UTC');
+    public static function addDays($date, $days)
+    {
+        $dt = DateTime::createFromFormat('!Y-m-d', $date);
+        $dt->modify(($days >= 0 ? '+' : '') . (int) $days . ' days');
+        return $dt->format('Y-m-d');
+    }
+
+    public static function daysBetween($from, $to)
+    {
+        $a = DateTime::createFromFormat('!Y-m-d', substr($from, 0, 10));
+        $b = DateTime::createFromFormat('!Y-m-d', substr($to, 0, 10));
+        return (int) $a->diff($b)->format('%r%a');
+    }
+
+    public static function startOfMonth($date)
+    {
+        return substr($date, 0, 8) . '01';
+    }
+
+    public static function endOfMonth($date)
+    {
+        $dt = DateTime::createFromFormat('!Y-m-d', self::startOfMonth($date));
+        return $dt->format('Y-m-t');
+    }
+
+    public static function humanDiff($utcDatetime)
+    {
+        $seconds = time() - strtotime($utcDatetime . ' UTC');
+        if ($seconds < 60) {
+            return 'just now';
         }
-
-        return self::format($datetime, 'M d, Y g:i A', 'UTC', $timezone);
-    }
-
-    public static function formatDateForDisplay($date, $timezone = null) {
-        if (!$timezone) {
-            $timezone = Session::get('timezone', 'UTC');
+        $units = array(86400 * 365 => 'year', 86400 * 30 => 'month', 86400 => 'day', 3600 => 'hour', 60 => 'minute');
+        foreach ($units as $secs => $name) {
+            if ($seconds >= $secs) {
+                $n = (int) floor($seconds / $secs);
+                return $n . ' ' . $name . ($n > 1 ? 's' : '') . ' ago';
+            }
         }
-
-        return self::format($date, 'M d, Y', 'UTC', $timezone);
-    }
-
-    public static function diffInDays($date1, $date2) {
-        $dt1 = new DateTime($date1);
-        $dt2 = new DateTime($date2);
-        $diff = $dt1->diff($dt2);
-        return (int) $diff->format('%r%a');
-    }
-
-    public static function addDays($datetime, $days) {
-        $dt = new DateTime($datetime);
-        $dt->modify("+{$days} days");
-        return $dt->format('Y-m-d H:i:s');
-    }
-
-    public static function addMonths($datetime, $months) {
-        $dt = new DateTime($datetime);
-        $dt->modify("+{$months} months");
-        return $dt->format('Y-m-d H:i:s');
-    }
-
-    public static function startOfMonth($datetime = null) {
-        $dt = $datetime ? new DateTime($datetime) : new DateTime();
-        $dt->modify('first day of this month');
-        $dt->setTime(0, 0, 0);
-        return $dt->format('Y-m-d H:i:s');
-    }
-
-    public static function endOfMonth($datetime = null) {
-        $dt = $datetime ? new DateTime($datetime) : new DateTime();
-        $dt->modify('last day of this month');
-        $dt->setTime(23, 59, 59);
-        return $dt->format('Y-m-d H:i:s');
-    }
-
-    public static function isOverdue($dueDate) {
-        $today = new DateTime();
-        $due = new DateTime($dueDate);
-        return $today > $due;
-    }
-
-    public static function isPast($date) {
-        $today = new DateTime();
-        $check = new DateTime($date);
-        return $check < $today;
-    }
-
-    public static function isFuture($date) {
-        $today = new DateTime();
-        $check = new DateTime($date);
-        return $check > $today;
-    }
-
-    public static function humanDiff($datetime) {
-        $dt = new DateTime($datetime);
-        $now = new DateTime();
-        $diff = $now->diff($dt);
-
-        if ($diff->y > 0) {
-            return $diff->y . ' year' . ($diff->y > 1 ? 's' : '') . ' ago';
-        }
-        if ($diff->m > 0) {
-            return $diff->m . ' month' . ($diff->m > 1 ? 's' : '') . ' ago';
-        }
-        if ($diff->d > 0) {
-            return $diff->d . ' day' . ($diff->d > 1 ? 's' : '') . ' ago';
-        }
-        if ($diff->h > 0) {
-            return $diff->h . ' hour' . ($diff->h > 1 ? 's' : '') . ' ago';
-        }
-        if ($diff->i > 0) {
-            return $diff->i . ' minute' . ($diff->i > 1 ? 's' : '') . ' ago';
-        }
-
         return 'just now';
     }
 }

@@ -1,0 +1,10 @@
+# FILE: /.htaccess
+# Safety net for hosts where DocumentRoot cannot point at /public:
+# route everything into /public so app code, .env, storage and database.sql stay private.
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteRule ^(.*)$ public/$1 [L]
+</IfModule>
+<FilesMatch "(^\.|\.(sql|md|log|ini|sh)$|composer\.(json|lock)$)">
+    Require all denied
+</FilesMatch>

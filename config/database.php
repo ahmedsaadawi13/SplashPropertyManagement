@@ -1,10 +1,11 @@
 <?php
 // FILE: /config/database.php
 
-return [
-    'host' => $_ENV['DB_HOST'] ?? 'localhost',
-    'database' => $_ENV['DB_DATABASE'] ?? 'splashproperty',
-    'username' => $_ENV['DB_USERNAME'] ?? 'root',
-    'password' => $_ENV['DB_PASSWORD'] ?? '',
-    'charset' => 'utf8mb4'
-];
+return array(
+    'host' => env('DB_HOST', '127.0.0.1'),
+    'port' => (int) env('DB_PORT', 3306),
+    'database' => env('DB_DATABASE', 'splashproperty'),
+    'username' => env('DB_USERNAME', 'root'),
+    'password' => env('DB_PASSWORD', ''),
+    'charset' => 'utf8mb4',
+);

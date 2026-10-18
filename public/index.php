@@ -1,65 +1,39 @@
 <?php
 // FILE: /public/index.php
 
-// Load environment variables
-$envFile = dirname(__DIR__) . '/.env';
-if (file_exists($envFile)) {
-    $lines = file($envFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-    foreach ($lines as $line) {
-        if (strpos(trim($line), '#') === 0) {
-            continue;
-        }
-        list($name, $value) = explode('=', $line, 2);
-        $_ENV[trim($name)] = trim($value);
+// Built-in dev server (php -S ... public/index.php): let it serve real files under /public directly.
+if (PHP_SAPI === 'cli-server') {
+    $file = realpath(__DIR__ . parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH));
+    if ($file && $file !== __FILE__ && is_file($file) && strpos($file, __DIR__ . DIRECTORY_SEPARATOR) === 0) {
+        return false;
     }
 }
 
-// Error reporting based on environment
-if (($_ENV['APP_DEBUG'] ?? 'false') === 'true') {
-    error_reporting(E_ALL);
-    ini_set('display_errors', '1');
-} else {
-    error_reporting(0);
-    ini_set('display_errors', '0');
+require dirname(__DIR__) . '/app/bootstrap.php';
+
+header('X-Content-Type-Options: nosniff');
+header('X-Frame-Options: SAMEORIGIN');
+header('Referrer-Policy: strict-origin-when-cross-origin');
+header("Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'self'; form-action 'self'");
+
+$uri = Request::uri();
+$isApi = strpos($uri, '/api/') === 0;
+
+// The API is stateless (X-API-KEY), so it never touches the session cookie.
+if (!$isApi) {
+    Session::start();
 }
 
-// Set timezone
-date_default_timezone_set($_ENV['APP_TIMEZONE'] ?? 'UTC');
-
-// Autoloader
-spl_autoload_register(function ($class) {
-    $paths = [
-        dirname(__DIR__) . '/app/core/' . $class . '.php',
-        dirname(__DIR__) . '/app/models/' . $class . '.php',
-        dirname(__DIR__) . '/app/controllers/' . $class . '.php',
-        dirname(__DIR__) . '/app/helpers/' . $class . '.php',
-    ];
-
-    foreach ($paths as $path) {
-        if (file_exists($path)) {
-            require_once $path;
-            return;
-        }
-    }
-});
-
-// Start session
-Session::start();
-
-// Load and dispatch routes
 try {
-    $router = require dirname(__DIR__) . '/config/routes.php';
-    $router->dispatch();
+    $router = require BASE_PATH . '/config/routes.php';
+    $router->dispatch(Request::method(), $uri);
 } catch (Exception $e) {
-    error_log("Application error: " . $e->getMessage());
-
-    if (($_ENV['APP_DEBUG'] ?? 'false') === 'true') {
-        echo "<h1>Application Error</h1>";
-        echo "<pre>" . $e->getMessage() . "</pre>";
-        echo "<pre>" . $e->getTraceAsString() . "</pre>";
-    } else {
-        http_response_code(500);
-        echo "<h1>500 Internal Server Error</h1>";
-        echo "<p>An error occurred. Please try again later.</p>";
+    error_log('[' . get_class($e) . '] ' . $e->getMessage() . ' in ' . $e->getFile() . ':' . $e->getLine());
+    if ($isApi) {
+        Response::apiError('Internal server error', 500);
     }
+    $message = env('APP_DEBUG', 'false') === 'true'
+        ? $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ')'
+        : 'Something went wrong. Please try again later.';
+    Response::errorPage(500, 'Server error', $message);
 }

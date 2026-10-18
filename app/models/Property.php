@@ -1,51 +1,68 @@
 <?php
 // FILE: /app/models/Property.php
 
-class Property extends Model {
+class Property extends Model
+{
     protected $table = 'properties';
+    protected $fillable = array('name', 'code', 'type', 'address_line1', 'address_line2', 'city', 'state', 'postal_code',
+        'country', 'timezone', 'manager_user_id', 'owner_entity_id', 'is_active');
 
-    public function getWithManager($id) {
-        $sql = "SELECT p.*, u.name as manager_name
+    public static function typeOptions()
+    {
+        return array('residential' => 'Residential', 'commercial' => 'Commercial', 'mixed_use' => 'Mixed use');
+    }
+
+    public function idsManagedBy($userId)
+    {
+        $stmt = $this->query('SELECT id FROM properties WHERE tenant_id = :t AND manager_user_id = :u', array(':t' => $this->tenantId(), ':u' => $userId));
+        return array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+    }
+
+    // $scope: null = all properties, array = only these ids (property managers).
+    public function listWithStats($scope, $search = null)
+    {
+        $params = array(':t' => $this->tenantId());
+        $sql = "SELECT p.*, m.name AS manager_name, o.name AS owner_name,
+                       COUNT(u.id) AS units_total,
+                       COALESCE(SUM(u.status = 'occupied'), 0) AS units_occupied
                 FROM properties p
-                LEFT JOIN users u ON p.manager_user_id = u.id
-                WHERE p.id = :id AND p.tenant_id = :tenant_id";
-
-        $stmt = $this->query($sql, [
-            ':id' => $id,
-            ':tenant_id' => $this->getCurrentTenantId()
-        ]);
-
-        return $stmt->fetch();
-    }
-
-    public function getUnitsCount($propertyId) {
-        $sql = "SELECT COUNT(*) as count FROM units WHERE property_id = :property_id AND tenant_id = :tenant_id";
-        $stmt = $this->query($sql, [
-            ':property_id' => $propertyId,
-            ':tenant_id' => $this->getCurrentTenantId()
-        ]);
-        $result = $stmt->fetch();
-        return $result['count'];
-    }
-
-    public function getOccupancyRate($propertyId) {
-        $sql = "SELECT
-                    COUNT(*) as total_units,
-                    SUM(CASE WHEN status = 'occupied' THEN 1 ELSE 0 END) as occupied_units
-                FROM units
-                WHERE property_id = :property_id AND tenant_id = :tenant_id AND is_active = 1";
-
-        $stmt = $this->query($sql, [
-            ':property_id' => $propertyId,
-            ':tenant_id' => $this->getCurrentTenantId()
-        ]);
-
-        $result = $stmt->fetch();
-
-        if ($result['total_units'] > 0) {
-            return ($result['occupied_units'] / $result['total_units']) * 100;
+                LEFT JOIN users m ON m.id = p.manager_user_id
+                LEFT JOIN owners o ON o.id = p.owner_entity_id
+                LEFT JOIN units u ON u.property_id = p.id AND u.is_active = 1
+                WHERE p.tenant_id = :t";
+        if ($scope !== null) {
+            $sql .= $scope ? ' AND p.id IN (' . implode(',', array_map('intval', $scope)) . ')' : ' AND 1=0';
         }
+        if ($search !== null && $search !== '') {
+            $sql .= ' AND (p.name LIKE :q OR p.code LIKE :q2 OR p.city LIKE :q3)';
+            $like = '%' . str_replace(array('%', '_'), array('\%', '\_'), $search) . '%';
+            $params += array(':q' => $like, ':q2' => $like, ':q3' => $like);
+        }
+        $sql .= ' GROUP BY p.id ORDER BY p.name';
+        return $this->query($sql, $params)->fetchAll();
+    }
 
-        return 0;
+    public function options($scope = null)
+    {
+        $out = array();
+        foreach ($this->listWithStats($scope) as $p) {
+            $out[$p['id']] = $p['name'];
+        }
+        return $out;
+    }
+
+    public function detail($id)
+    {
+        $stmt = $this->query('SELECT p.*, m.name AS manager_name, o.name AS owner_name FROM properties p
+                              LEFT JOIN users m ON m.id = p.manager_user_id
+                              LEFT JOIN owners o ON o.id = p.owner_entity_id
+                              WHERE p.id = :id AND p.tenant_id = :t', array(':id' => $id, ':t' => $this->tenantId()));
+        return $stmt->fetch() ?: null;
+    }
+
+    public function hasLeases($id)
+    {
+        $stmt = $this->query('SELECT COUNT(*) FROM leases WHERE property_id = :id AND tenant_id = :t', array(':id' => $id, ':t' => $this->tenantId()));
+        return (int) $stmt->fetchColumn() > 0;
     }
 }

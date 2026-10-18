@@ -1,49 +1,44 @@
 <?php
 // FILE: /app/views/layouts/portal.php
+$role = Auth::role();
+$unread = 0;
+if (Auth::tenantId()) {
+    $notificationModel = new Notification();
+    $unread = $notificationModel->unreadCount(Auth::id());
+}
+$links = $role === 'owner_user'
+    ? array('/portal/owner/dashboard' => 'Dashboard', '/portal/owner/statements' => 'Statements')
+    : array('/portal/tenant/dashboard' => 'Home', '/portal/tenant/leases' => 'My leases', '/portal/tenant/payments' => 'Payments', '/portal/tenant/maintenance' => 'Maintenance');
+$uri = Request::uri();
 ?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title><?= View::escape($title ?? 'Tenant Portal - SplashProperty') ?></title>
+    <title><?= View::escape(isset($title) ? $title . ' - ' : '') ?>SplashProperty</title>
     <?= CSRF::meta() ?>
     <link rel="stylesheet" href="<?= View::asset('assets/css/style.css') ?>">
 </head>
-<body>
-    <header class="header">
-        <div class="container">
-            <h1 class="logo">SplashProperty - Tenant Portal</h1>
-            <nav class="nav">
-                <a href="<?= View::url('/portal/tenant/dashboard') ?>">Dashboard</a>
-                <a href="<?= View::url('/portal/tenant/leases') ?>">My Leases</a>
-                <a href="<?= View::url('/portal/tenant/payments') ?>">Payments</a>
-                <a href="<?= View::url('/portal/tenant/maintenance') ?>">Maintenance</a>
-                <a href="<?= View::url('/logout') ?>">Logout</a>
-            </nav>
-        </div>
-    </header>
-
-    <main class="main">
-        <div class="container">
-            <?php if (Session::hasFlash('success')): ?>
-                <div class="alert alert-success"><?= View::escape(Session::flash('success')) ?></div>
-            <?php endif; ?>
-
-            <?php if (Session::hasFlash('error')): ?>
-                <div class="alert alert-error"><?= View::escape(Session::flash('error')) ?></div>
-            <?php endif; ?>
-
-            <?= $content ?>
-        </div>
-    </main>
-
-    <footer class="footer">
-        <div class="container">
-            <p>&copy; <?= date('Y') ?> SplashProperty. All rights reserved.</p>
-        </div>
-    </footer>
-
-    <script src="<?= View::asset('assets/js/main.js') ?>"></script>
+<body class="portal">
+<header class="topbar">
+    <a class="brand" href="<?= View::url('/') ?>">SplashProperty</a>
+    <span class="company"><?= View::escape(Session::get('company_name')) ?> &middot; <?= $role === 'owner_user' ? 'Owner portal' : 'Tenant portal' ?></span>
+    <div class="topbar-right">
+        <a class="notif" href="<?= View::url('/notifications') ?>">Notifications<?php if ($unread): ?> <span class="count"><?= (int) $unread ?></span><?php endif; ?></a>
+        <a href="<?= View::url('/account/password') ?>"><?= View::escape(Session::get('name')) ?></a>
+        <form method="post" action="<?= View::url('/logout') ?>" class="inline"><?= CSRF::field() ?><button class="link" type="submit">Log out</button></form>
+    </div>
+</header>
+<nav class="portal-nav">
+    <?php foreach ($links as $path => $label): ?>
+        <a href="<?= View::url($path) ?>"<?= strpos($uri, $path) === 0 ? ' class="active"' : '' ?>><?= View::escape($label) ?></a>
+    <?php endforeach; ?>
+</nav>
+<main class="content narrow">
+    <?php View::partial('flash'); ?>
+    <?= $content ?>
+</main>
+<script src="<?= View::asset('assets/js/main.js') ?>"></script>
 </body>
 </html>

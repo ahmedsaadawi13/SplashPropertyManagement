@@ -1,21 +1,23 @@
 <?php
 // FILE: /app/models/Plan.php
 
-class Plan extends Model {
+class Plan extends Model
+{
     protected $table = 'plans';
     protected $tenantColumn = null;
+    protected $fillable = array('name', 'price', 'billing_cycle', 'max_properties', 'max_units', 'max_users',
+        'max_storage_bytes', 'max_maintenance_requests_per_month', 'features_json', 'is_active');
 
-    public function getActivePublic() {
-        $sql = "SELECT * FROM plans WHERE is_active = 1 ORDER BY price ASC";
-        $stmt = $this->query($sql);
-        return $stmt->fetchAll();
+    const FEATURES = 'tenant_portal,owner_portal,online_payments,advanced_reports,api_access';
+
+    public function active()
+    {
+        return $this->all(array('is_active' => 1), 'price ASC');
     }
 
-    public function getFeatures($planId) {
-        $plan = $this->find($planId);
-        if ($plan && isset($plan['features_json'])) {
-            return json_decode($plan['features_json'], true);
-        }
-        return [];
+    public static function features($plan)
+    {
+        $decoded = json_decode((string) $plan['features_json'], true);
+        return is_array($decoded) ? $decoded : array();
     }
 }

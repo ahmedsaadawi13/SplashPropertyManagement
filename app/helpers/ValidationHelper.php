@@ -1,166 +1,135 @@
 <?php
 // FILE: /app/helpers/ValidationHelper.php
+//
+// Rules are pipe-separated: 'required|email|max:190'. Field names may use dot
+// notation for nested arrays ('tenant.email'). Rules other than "required"
+// are skipped when the value is empty, so optional fields need no special flag.
 
-class ValidationHelper {
-    protected $errors = [];
-    protected $data = [];
+class ValidationHelper
+{
+    protected $errors = array();
+    protected $data = array();
 
-    public function validate($data, $rules) {
-        $this->data = $data;
-        $this->errors = [];
+    public function validate($data, $rules)
+    {
+        $this->data = is_array($data) ? $data : array();
+        $this->errors = array();
 
         foreach ($rules as $field => $ruleSet) {
-            $rulesArray = explode('|', $ruleSet);
-
-            foreach ($rulesArray as $rule) {
-                $this->applyRule($field, $rule);
+            $value = $this->value($field);
+            foreach (explode('|', $ruleSet) as $rule) {
+                $param = null;
+                if (strpos($rule, ':') !== false) {
+                    list($rule, $param) = explode(':', $rule, 2);
+                }
+                if ($rule !== 'required' && $this->isEmpty($value)) {
+                    continue;
+                }
+                $message = $this->check($rule, $param, $value, $field);
+                if ($message !== null) {
+                    $this->errors[$field][] = $message;
+                    break;
+                }
             }
         }
-
         return empty($this->errors);
     }
 
-    protected function applyRule($field, $rule) {
-        $params = [];
-        if (strpos($rule, ':') !== false) {
-            list($rule, $paramString) = explode(':', $rule, 2);
-            $params = explode(',', $paramString);
+    protected function check($rule, $param, $value, $field)
+    {
+        $label = ucfirst(str_replace(array('_', '.'), ' ', $field));
+        if (is_array($value) && $rule !== 'required') {
+            return "$label is invalid.";
         }
-
-        $value = $this->data[$field] ?? null;
 
         switch ($rule) {
             case 'required':
-                if (empty($value) && $value !== '0') {
-                    $this->addError($field, "$field is required");
-                }
-                break;
-
+                return $this->isEmpty($value) ? "$label is required." : null;
             case 'email':
-                if ($value && !filter_var($value, FILTER_VALIDATE_EMAIL)) {
-                    $this->addError($field, "$field must be a valid email address");
-                }
-                break;
-
-            case 'min':
-                $min = $params[0];
-                if (strlen($value) < $min) {
-                    $this->addError($field, "$field must be at least $min characters");
-                }
-                break;
-
-            case 'max':
-                $max = $params[0];
-                if (strlen($value) > $max) {
-                    $this->addError($field, "$field must not exceed $max characters");
-                }
-                break;
-
-            case 'numeric':
-                if ($value && !is_numeric($value)) {
-                    $this->addError($field, "$field must be a number");
-                }
-                break;
-
-            case 'integer':
-                if ($value && !filter_var($value, FILTER_VALIDATE_INT)) {
-                    $this->addError($field, "$field must be an integer");
-                }
-                break;
-
-            case 'alpha':
-                if ($value && !ctype_alpha(str_replace(' ', '', $value))) {
-                    $this->addError($field, "$field must contain only letters");
-                }
-                break;
-
-            case 'alphanumeric':
-                if ($value && !ctype_alnum(str_replace(' ', '', $value))) {
-                    $this->addError($field, "$field must contain only letters and numbers");
-                }
-                break;
-
-            case 'date':
-                if ($value && !strtotime($value)) {
-                    $this->addError($field, "$field must be a valid date");
-                }
-                break;
-
-            case 'in':
-                if ($value && !in_array($value, $params)) {
-                    $this->addError($field, "$field must be one of: " . implode(', ', $params));
-                }
-                break;
-
-            case 'unique':
-                list($table, $column) = $params;
-                if ($this->checkUnique($table, $column, $value)) {
-                    $this->addError($field, "$field already exists");
-                }
-                break;
-
-            case 'match':
-                $matchField = $params[0];
-                if ($value !== ($this->data[$matchField] ?? null)) {
-                    $this->addError($field, "$field must match $matchField");
-                }
-                break;
-
-            case 'url':
-                if ($value && !filter_var($value, FILTER_VALIDATE_URL)) {
-                    $this->addError($field, "$field must be a valid URL");
-                }
-                break;
-
+                return filter_var($value, FILTER_VALIDATE_EMAIL) === false ? "$label must be a valid email address." : null;
             case 'phone':
-                if ($value && !preg_match('/^[+]?[0-9\s\-\(\)]+$/', $value)) {
-                    $this->addError($field, "$field must be a valid phone number");
-                }
-                break;
+                return preg_match('/^\+?[0-9 ().-]{5,30}$/', $value) ? null : "$label must be a valid phone number.";
+            case 'min':
+                return mb_strlen($value) < (int) $param ? "$label must be at least $param characters." : null;
+            case 'max':
+                return mb_strlen($value) > (int) $param ? "$label must not exceed $param characters." : null;
+            case 'numeric':
+                return is_numeric($value) ? null : "$label must be a number.";
+            case 'integer':
+                return filter_var($value, FILTER_VALIDATE_INT) === false ? "$label must be a whole number." : null;
+            case 'gte':
+                return is_numeric($value) && $value >= (float) $param ? null : "$label must be at least $param.";
+            case 'gt':
+                return is_numeric($value) && $value > (float) $param ? null : "$label must be greater than $param.";
+            case 'lte':
+                return is_numeric($value) && $value <= (float) $param ? null : "$label must be at most $param.";
+            case 'date':
+                return $this->isDate($value) ? null : "$label must be a valid date (YYYY-MM-DD).";
+            case 'after_or_equal':
+                $other = $this->value($param);
+                return $this->isDate($value) && $this->isDate($other) && $value >= $other ? null : "$label must be on or after " . str_replace('_', ' ', $param) . '.';
+            case 'in':
+                return in_array((string) $value, explode(',', $param), true) ? null : "$label has an invalid value.";
+            case 'match':
+                return $value === $this->value($param) ? null : "$label does not match.";
+            case 'currency':
+                return preg_match('/^[A-Z]{3}$/', $value) ? null : "$label must be a 3-letter currency code.";
+            case 'timezone':
+                return in_array($value, timezone_identifiers_list(), true) ? null : "$label must be a valid timezone.";
+            case 'password':
+                return mb_strlen($value) >= 8 && preg_match('/[A-Za-z]/', $value) && preg_match('/[0-9]/', $value)
+                    ? null : "$label must be at least 8 characters and include letters and numbers.";
         }
+        throw new InvalidArgumentException("Unknown validation rule: $rule");
     }
 
-    protected function checkUnique($table, $column, $value) {
-        $db = Database::getInstance()->getConnection();
-        $stmt = $db->prepare("SELECT COUNT(*) as count FROM $table WHERE $column = :value");
-        $stmt->execute([':value' => $value]);
-        $result = $stmt->fetch();
-        return $result['count'] > 0;
-    }
-
-    protected function addError($field, $message) {
-        if (!isset($this->errors[$field])) {
-            $this->errors[$field] = [];
+    protected function value($field)
+    {
+        $current = $this->data;
+        foreach (explode('.', $field) as $part) {
+            if (!is_array($current) || !array_key_exists($part, $current)) {
+                return null;
+            }
+            $current = $current[$part];
         }
-        $this->errors[$field][] = $message;
+        return is_string($current) ? trim($current) : $current;
     }
 
-    public function getErrors() {
+    protected function isEmpty($value)
+    {
+        return $value === null || $value === '' || (is_array($value) && !$value);
+    }
+
+    protected function isDate($value)
+    {
+        if (!is_string($value)) {
+            return false;
+        }
+        $d = DateTime::createFromFormat('!Y-m-d', $value);
+        return $d !== false && $d->format('Y-m-d') === $value;
+    }
+
+    public function getErrors()
+    {
         return $this->errors;
     }
 
-    public function getFirstError() {
-        if (empty($this->errors)) {
-            return null;
+    public function getFirstError()
+    {
+        foreach ($this->errors as $messages) {
+            return $messages[0];
         }
-        $firstField = array_key_first($this->errors);
-        return $this->errors[$firstField][0];
+        return null;
     }
 
-    public static function sanitize($value, $type = 'string') {
-        switch ($type) {
-            case 'string':
-                return htmlspecialchars(trim($value), ENT_QUOTES, 'UTF-8');
-            case 'email':
-                return filter_var(trim($value), FILTER_SANITIZE_EMAIL);
-            case 'int':
-                return (int) $value;
-            case 'float':
-                return (float) $value;
-            case 'url':
-                return filter_var(trim($value), FILTER_SANITIZE_URL);
-            default:
-                return trim($value);
+    public function allMessages()
+    {
+        $all = array();
+        foreach ($this->errors as $messages) {
+            foreach ($messages as $m) {
+                $all[] = $m;
+            }
         }
+        return $all;
     }
 }

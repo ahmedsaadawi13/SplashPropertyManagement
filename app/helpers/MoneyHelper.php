@@ -1,83 +1,66 @@
 <?php
 // FILE: /app/helpers/MoneyHelper.php
+// Arithmetic is done in integer cents so float rounding never leaks into balances
+// (and no bcmath extension is required).
 
-class MoneyHelper {
-    protected static $currencySymbols = [
-        'USD' => '$',
-        'EUR' => '€',
-        'GBP' => '£',
-        'JPY' => '¥',
-        'AUD' => 'A$',
-        'CAD' => 'C$',
-        'CHF' => 'CHF',
-        'CNY' => '¥',
-        'INR' => '₹',
-        'AED' => 'د.إ'
-    ];
+class MoneyHelper
+{
+    protected static $symbols = array(
+        'USD' => '$', 'EUR' => '€', 'GBP' => '£', 'CAD' => 'C$', 'AUD' => 'A$',
+        'JPY' => '¥', 'INR' => '₹', 'AED' => 'AED ', 'SAR' => 'SAR ', 'EGP' => 'EGP ',
+    );
 
-    public static function format($amount, $currency = 'USD', $decimals = 2) {
-        $symbol = self::$currencySymbols[$currency] ?? $currency . ' ';
-        $formattedAmount = number_format((float) $amount, $decimals, '.', ',');
-        return $symbol . $formattedAmount;
+    public static function toCents($amount)
+    {
+        return (int) round(((float) $amount) * 100);
     }
 
-    public static function formatWithoutSymbol($amount, $decimals = 2) {
-        return number_format((float) $amount, $decimals, '.', ',');
+    public static function fromCents($cents)
+    {
+        return number_format($cents / 100, 2, '.', '');
     }
 
-    public static function parse($formattedAmount) {
-        $amount = preg_replace('/[^0-9.-]/', '', $formattedAmount);
-        return (float) $amount;
+    public static function add($a, $b)
+    {
+        return self::fromCents(self::toCents($a) + self::toCents($b));
     }
 
-    public static function add($amount1, $amount2) {
-        return bcadd($amount1, $amount2, 2);
+    public static function subtract($a, $b)
+    {
+        return self::fromCents(self::toCents($a) - self::toCents($b));
     }
 
-    public static function subtract($amount1, $amount2) {
-        return bcsub($amount1, $amount2, 2);
-    }
-
-    public static function multiply($amount, $multiplier) {
-        return bcmul($amount, $multiplier, 2);
-    }
-
-    public static function divide($amount, $divisor) {
-        if ($divisor == 0) {
-            return 0;
+    public static function sum($amounts)
+    {
+        $cents = 0;
+        foreach ($amounts as $a) {
+            $cents += self::toCents($a);
         }
-        return bcdiv($amount, $divisor, 2);
+        return self::fromCents($cents);
     }
 
-    public static function calculatePercentage($amount, $percentage) {
-        return bcmul($amount, bcdiv($percentage, 100, 4), 2);
+    public static function percentage($amount, $percent)
+    {
+        return self::fromCents((int) round(self::toCents($amount) * ((float) $percent) / 100));
     }
 
-    public static function isPositive($amount) {
-        return bccomp($amount, 0, 2) > 0;
+    public static function compare($a, $b)
+    {
+        $diff = self::toCents($a) - self::toCents($b);
+        return $diff === 0 ? 0 : ($diff > 0 ? 1 : -1);
     }
 
-    public static function isNegative($amount) {
-        return bccomp($amount, 0, 2) < 0;
+    public static function format($amount, $currency = 'USD')
+    {
+        $currency = strtoupper((string) $currency);
+        $symbol = isset(self::$symbols[$currency]) ? self::$symbols[$currency] : $currency . ' ';
+        $value = (float) $amount;
+        $sign = $value < 0 ? '-' : '';
+        return $sign . $symbol . number_format(abs($value), 2, '.', ',');
     }
 
-    public static function isZero($amount) {
-        return bccomp($amount, 0, 2) === 0;
-    }
-
-    public static function compare($amount1, $amount2) {
-        return bccomp($amount1, $amount2, 2);
-    }
-
-    public static function abs($amount) {
-        return bccomp($amount, 0, 2) < 0 ? bcmul($amount, -1, 2) : $amount;
-    }
-
-    public static function sum($amounts) {
-        $total = '0.00';
-        foreach ($amounts as $amount) {
-            $total = bcadd($total, $amount, 2);
-        }
-        return $total;
+    public static function currencies()
+    {
+        return array_combine(array_keys(self::$symbols), array_keys(self::$symbols));
     }
 }

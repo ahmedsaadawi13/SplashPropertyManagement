@@ -1,503 +1,193 @@
 # SplashProperty
 
-A complete multi-tenant SaaS Property Management System built with PHP and MySQL.
+SplashProperty is a multi-tenant SaaS platform for property management companies, real estate firms, rental agencies and building management departments, in the spirit of Buildium, AppFolio and Propertyware. Each property management company is one **tenant** of the platform and its data is isolated from every other company in a single shared MySQL database.
 
-## Overview
-
-SplashProperty is a comprehensive real estate property management platform designed for property management companies, real estate firms, rental agencies, and building management departments. It provides a complete solution for managing properties, units, leases, rent collection, maintenance requests, and financial reporting in a multi-tenant architecture.
+Plain PHP (7.0 through 8.x) and MySQL, with a small custom MVC framework. No Composer dependencies and no JavaScript framework.
 
 ## Features
 
-### Core Functionality
-- **Multi-Tenant Architecture**: Each property management company operates as an isolated tenant with subscription-based access
-- **Properties & Units Management**: Manage residential, commercial, and mixed-use properties with detailed unit tracking
-- **Lease Management**: Complete lease lifecycle management from draft to termination with automatic rent schedule generation
-- **Financial Management**: Invoice generation, payment processing (simulated), rent collection, and ledger tracking
-- **Maintenance Requests**: Track and manage maintenance requests with work orders and vendor management
-- **Tenant Portal**: Self-service portal for renters to view leases, pay rent, and submit maintenance requests
-- **Owner Portal**: Basic portal for property owners to view income/expense statements
-- **Reports & Analytics**: Rent roll, aged receivables, occupancy rates, income/expense reports
-- **REST API**: Comprehensive API for third-party integrations
-
-### Security Features
-- Session-based authentication with password hashing (bcrypt)
-- CSRF protection on all forms
-- Login throttling and account lockout
-- SQL injection prevention via PDO prepared statements
-- XSS protection with output escaping
-- Role-based access control (7 user roles)
-- Strict tenant isolation in multi-tenant architecture
-
-### Technical Highlights
-- **PHP Compatibility**: Works with PHP 7.0+ through PHP 8.x
-- **Custom MVC Framework**: Lightweight, no external framework dependencies
-- **Database**: MySQL 5.7+ with InnoDB storage engine
-- **Architecture**: Clean separation of concerns with Models, Views, Controllers
-- **Helpers**: Reusable components for validation, pagination, file uploads, date/time, money calculations, notifications, and payments
+- **Properties, buildings and units**: residential, commercial and mixed-use properties, optional buildings, and units with status (vacant, occupied, reserved), market rent, photos and floor plans.
+- **Owners**: owners linked to properties with ownership percentages and a per-owner management fee.
+- **Tenants (renters)**: renter profiles, extra occupants and contacts, and portal access.
+- **Leases**: draft → active → terminated or expired. Activation marks the unit occupied, builds the rent schedule (monthly, quarterly or yearly, with a prorated final period) and records the security deposit. Leases can store PDF contracts and other documents.
+- **Billing**: rent invoices are generated from the schedule a few days before each due date. You can also create one-off invoices with line items. Invoices can be issued and canceled, and late fees (fixed or percentage) are charged once per overdue invoice.
+- **Payments**: cash, check and bank-transfer payments recorded by staff, plus simulated online card payments from the tenant portal. Partial payments, overpayment protection and receipts are included.
+- **General ledger**: a simplified double-entry ledger. Invoices, payments, deposits, refunds and completed work orders are posted automatically.
+- **Maintenance**: requests from staff, the tenant portal or the API; priorities and statuses; tenant-visible replies and internal notes; attachments; vendors; and work orders with labor and materials costs, assigned to maintenance staff.
+- **Tenant portal**: active leases, next payment due, a running ledger, online payment, receipts, contract downloads, and maintenance requests with photos and replies.
+- **Owner portal**: owned properties with occupancy, monthly figures and downloadable owner statements.
+- **Reports** (all exportable to CSV): rent roll, aged receivables (0–30, 31–60, 61–90, 90+), income and expense per property, occupancy and vacancy, and owner statements.
+- **SaaS layer**: plans with limits and feature flags, subscriptions (trialing, active, past_due, canceled), usage tracking, quota enforcement, read-only mode when a subscription lapses, SaaS invoices and payments, and a platform admin console.
+- **REST API**: `X-API-KEY` authentication, per-tenant rate limiting and usage counting.
+- **Notifications**: in-app notifications, plus simulated email and SMS written to log files.
+- **Audit log**: logins, logouts, CRUD on core entities, status changes, invoices and payments.
 
 ## Architecture
 
-### Directory Structure
-
 ```
-├── app/
-│   ├── core/              # Framework core (Router, Controller, Model, View, etc.)
-│   ├── controllers/       # Application controllers
-│   ├── models/           # Data models
-│   ├── views/            # View templates
-│   └── helpers/          # Helper classes
-├── config/               # Configuration files
-├── public/               # Public web root
-│   ├── index.php        # Application entry point
-│   ├── .htaccess        # Apache rewrite rules
-│   └── assets/          # CSS, JS, images
-├── storage/
-│   ├── uploads/         # Uploaded files (organized by tenant)
-│   └── logs/            # Application logs
-├── tests/               # Test scripts
-├── database.sql         # Database schema with seed data
-├── .env.example         # Environment configuration template
-└── README.md           # This file
+app/
+  bootstrap.php          Loads .env, autoloader, error logging (shared by web, cron and tests)
+  core/                  Router, Controller, Model, View, Database, Auth, Session, Request, Response, CSRF
+  controllers/           One controller per area (properties, leases, invoices, portals, API...)
+  models/                Data access + business rules (lease activation, invoicing, ledger, reports)
+  helpers/               Validation, Paginator, FileUpload, DateTime, Money, Notification, Payment
+  views/                 PHP templates (layouts/, partials/, one folder per area)
+config/                  app.php, database.php, routes.php
+cron/                    Scheduled jobs (billing, reminders, statements, subscription billing, usage reset)
+public/                  Web root: index.php, .htaccess, assets/
+storage/uploads/         Uploaded files, outside the web root: {tenant_id}/{units|leases|maintenance}/YYYY/MM/
+storage/statements/      Generated owner statements (HTML)
+storage/logs/            email_log.txt, sms_log.txt, payments_log.txt, cron.log, php_errors.log
+tests/                   CLI test scripts (run_all.php runs everything)
+database.sql             Schema, indexes and demo seed data
 ```
 
-### User Roles
+### Multi-tenancy
 
-1. **platform_admin**: SaaS platform administrator
-2. **tenant_admin**: Property management company administrator
-3. **property_manager**: Manages assigned properties and leases
-4. **accountant**: Handles financial operations and reports
-5. **maintenance_staff**: Manages work orders and maintenance
-6. **tenant_user**: Renter with portal access
-7. **owner_user**: Property owner with portal access
+Every business table has a `tenant_id`. The base `Model` adds `tenant_id = <current tenant>` to every `find/all/count/update/delete` and sets it on every insert. If code runs without a tenant context, the query throws instead of returning all tenants' data. Raw SQL in models always includes the tenant filter explicitly. Controllers also verify that every foreign ID submitted in a form (unit, renter, vendor, manager...) belongs to the current tenant before using it, to prevent IDOR through foreign keys.
+
+> **Naming note.** The spec uses "tenant" both for the SaaS customer and for the renter. In the schema, `tenants` holds SaaS customers and renters live in **`tenant_renters`**, referenced by `tenant_renter_id`. SaaS billing uses `saas_invoices` and `saas_payments`, so it doesn't clash with the rent tables `invoices` and `payments_lease`.
+
+### Roles
+
+| Role | Access |
+|---|---|
+| `platform_admin` | Platform console: tenants, plans, subscriptions, global settings. Has no tenant data access. |
+| `tenant_admin` | Everything in their company: users, properties, owners, leases, finance, settings, API keys, billing. |
+| `property_manager` | Properties assigned to them, plus their units, leases, tenants and maintenance. Can view financials for those properties. |
+| `accountant` | Invoices, payments, deposits, reports, owner statements, billing. Read-only on properties and leases. |
+| `maintenance_staff` | Work orders assigned to them: status, costs, notes, attachments. |
+| `tenant_user` | Tenant portal for their own renter profile only. |
+| `owner_user` | Owner portal for their own owner profile only. |
 
 ## Requirements
 
-- **PHP**: 7.0 or higher (7.x - 8.x compatible)
-- **MySQL**: 5.7 or higher
-- **Web Server**: Apache 2.4+ (with mod_rewrite) or Nginx
-- **PHP Extensions**: PDO, pdo_mysql, mbstring, openssl, json, fileinfo
+- PHP 7.0 – 8.x with `pdo_mysql`, `mbstring`, `json`, `fileinfo` and `openssl` (for `random_bytes`)
+- MySQL 5.7+ or MariaDB 10.3+ (InnoDB, utf8mb4)
+- Apache 2.4 with `mod_rewrite` (and optionally `mod_headers`), or Nginx with PHP-FPM
 
 ## Installation
 
-### 1. Clone or Download
-
 ```bash
-git clone <repository-url> splashproperty
+git clone <your-repo-url> splashproperty
 cd splashproperty
+cp .env.example .env            # then edit DB_* and BASE_URL
 ```
 
-### 2. Configure Environment
-
-```bash
-cp .env.example .env
-```
-
-Edit `.env` and configure your database and application settings:
-
-```env
-APP_NAME=SplashProperty
-APP_ENV=production
-APP_DEBUG=false
-BASE_URL=http://localhost
-
-DB_HOST=localhost
-DB_DATABASE=splashproperty
-DB_USERNAME=root
-DB_PASSWORD=your_password
-```
-
-### 3. Create Database
-
-```bash
-mysql -u root -p
-```
+Create the database and a dedicated user:
 
 ```sql
 CREATE DATABASE splashproperty CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-EXIT;
+CREATE USER 'splashproperty'@'localhost' IDENTIFIED BY 'change-me';
+GRANT SELECT, INSERT, UPDATE, DELETE ON splashproperty.* TO 'splashproperty'@'localhost';
 ```
 
-### 4. Import Database Schema
+Import the schema and demo data. `database.sql` drops and recreates all tables, so use an account with `CREATE`/`DROP` rights for this step:
 
 ```bash
 mysql -u root -p splashproperty < database.sql
 ```
 
-This will create all tables and insert seed data including demo users.
-
-### 5. Set Permissions
+Make storage writable by the web server user:
 
 ```bash
-chmod -R 755 storage/
-chmod -R 755 storage/uploads/
-chmod -R 755 storage/logs/
+chown -R www-data:www-data storage
+chmod -R 750 storage
 ```
 
-### 6. Configure Web Server
-
-#### Apache
-
-Point your DocumentRoot to the `public/` directory:
-
-```apache
-<VirtualHost *:80>
-    ServerName splashproperty.local
-    DocumentRoot /path/to/splashproperty/public
-
-    <Directory /path/to/splashproperty/public>
-        AllowOverride All
-        Require all granted
-    </Directory>
-
-    ErrorLog ${APACHE_LOG_DIR}/splashproperty_error.log
-    CustomLog ${APACHE_LOG_DIR}/splashproperty_access.log combined
-</VirtualHost>
-```
-
-Enable mod_rewrite:
-```bash
-sudo a2enmod rewrite
-sudo systemctl restart apache2
-```
-
-#### Nginx
-
-```nginx
-server {
-    listen 80;
-    server_name splashproperty.local;
-    root /path/to/splashproperty/public;
-
-    index index.php;
-
-    location / {
-        try_files $uri $uri/ /index.php?$query_string;
-    }
-
-    location ~ \.php$ {
-        fastcgi_pass unix:/var/run/php/php7.4-fpm.sock;
-        fastcgi_index index.php;
-        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
-        include fastcgi_params;
-    }
-}
-```
-
-### 7. Test Installation
-
-Run the database connection test:
+Point your virtual host's `DocumentRoot` at `public/` (examples in [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)). For a quick local run:
 
 ```bash
-php tests/test_db_connection.php
+php -S 127.0.0.1:8000 -t public public/index.php   # set BASE_URL=http://127.0.0.1:8000
 ```
 
-Visit your application in a web browser:
-```
-http://localhost (or your configured domain)
-```
+## Demo credentials
 
-## Demo Credentials
+All demo accounts use the password **`password`**. Change or delete them before going live. The login page only shows this list when `APP_ENV` is not `production`.
 
-After importing the database, you can login with these demo accounts:
+| Role | Email |
+|---|---|
+| Platform admin | `platform@splash.com` |
+| Tenant admin | `admin@demo.com` |
+| Property manager | `manager@demo.com` (manages Sunset Apartments only) |
+| Accountant | `accountant@demo.com` |
+| Maintenance staff | `maintenance@demo.com` |
+| Tenant portal | `tenant@demo.com` |
+| Owner portal | `owner@demo.com` |
 
-**Platform Admin:**
-- Email: `platform@splash.com`
-- Password: `password`
+Demo API key: `demo_api_key_12345`. Only its SHA-256 hash is stored.
 
-**Tenant Admin:**
-- Email: `admin@demo.com`
-- Password: `password`
+The seed data uses dates relative to the import date: two active leases, invoices for the last few months (some paid, some partial, some overdue), a work order, ledger entries and notifications. Reports show meaningful numbers right after installation.
 
-**Property Manager:**
-- Email: `manager@demo.com`
-- Password: `password`
+## User guide
 
-**Accountant:**
-- Email: `accountant@demo.com`
-- Password: `password`
+**Property → units → tenant → lease.**
+1. As `tenant_admin`, go to Properties → New property and assign a manager and owner.
+2. On the property page, click Add unit. Units start vacant (or reserved) and only become occupied through an active lease.
+3. Under Tenants → New tenant, add the renter. On their profile, click Enable portal access to create a login; the temporary password is "emailed" to `storage/logs/email_log.txt`.
+4. Under Leases → New lease, pick the unit and tenant and enter the term, rent, frequency, billing day (1–28), deposit and late-fee rule. The lease is saved as a draft.
+5. Click Activate lease. The unit becomes occupied, the rent schedule is built, the deposit is recorded (Dr Cash, Cr Deposits Held), and any rent already due is invoiced immediately.
 
-**Tenant Portal User:**
-- Email: `tenant@demo.com`
-- Password: `password`
+**Rent schedules and invoices.** Each schedule row is one rent period. The billing job (`cron/generate_invoices.php`, or Invoices → Run billing now) issues an invoice for each row due within `INVOICE_LEAD_DAYS`. A unique key on `rent_schedule_id` makes this safe to run repeatedly. Issuing an invoice posts Dr Accounts Receivable, Cr Rental Income. More than 5 days after the due date, a late-fee invoice is created once per overdue rent invoice. One-off charges use Invoices → New invoice with line items and income accounts. Canceling an unpaid invoice reverses its ledger entries.
 
-## Usage Guide
+**Payments.** Accountants record payments on the invoice page. Payments lock the invoice row (`SELECT … FOR UPDATE`), reject amounts that are zero, negative or larger than the balance, update the invoice and schedule status, post Dr Cash, Cr Accounts Receivable, and notify the tenant.
 
-### Creating a Property
+**Maintenance.** Requests come from staff, the tenant portal or the API, and the plan's monthly request limit is enforced. Managers triage them, add work orders (vendor and/or maintenance staff, schedule, costs) and reply to the tenant; internal notes are hidden from tenants. Maintenance staff see only requests with a work order assigned to them. When a work order is completed, its cost is posted to Repairs & Maintenance for that property.
 
-1. Login as `tenant_admin` or `property_manager`
-2. Navigate to **Properties** → **Create New**
-3. Fill in property details (name, address, type, timezone)
-4. Assign a property manager (optional)
-5. Save the property
+**Tenant portal.** `/portal/tenant/login` (or `/login`). Tenants see their leases and documents, the next amount due, a running ledger, and receipts. They can pay any open invoice (partial payments allowed) and submit or follow maintenance requests. Online payments are simulated: any 12–19 digit card number works, and numbers ending in `0002` are declined.
 
-### Adding Units
+**Owner portal.** `/portal/owner/login`. Owners see their properties with occupancy, month-to-date and last-month figures, and generated statements. Statements are created monthly by cron or on demand under Reports → Owner statements.
 
-1. Go to a property's detail page
-2. Click **Add Unit**
-3. Enter unit details (number, type, bedrooms, bathrooms, area, rent amount)
-4. Save the unit
+**Reports.** Reports → Rent roll / Aged receivables / Income & expense / Occupancy / Owner statements. Each has filters and an Export CSV button (values that look like spreadsheet formulas are neutralised). Property managers only see their own properties.
 
-### Creating a Lease
+**Subscriptions.** The platform admin sets each tenant's plan, status and renewal date, and can suspend a tenant entirely. Past-due or canceled subscriptions, and expired trials, make the tenant read-only except for Billing, where the SaaS invoices can be paid; paying all of them reactivates a past-due subscription. Creating properties, units, staff users or maintenance requests beyond plan limits is blocked with an upgrade message.
 
-1. Navigate to **Leases** → **Create New**
-2. Select property and unit
-3. Select or create a tenant (renter)
-4. Enter lease details:
-   - Start and end dates
-   - Rent amount and frequency (monthly/quarterly/yearly)
-   - Security deposit
-   - Billing day of month
-   - Late fee settings
-5. Save as draft
-6. Click **Activate** to activate the lease
-   - This marks the unit as occupied
-   - Generates automatic rent schedule based on frequency
+## REST API
 
-### Rent Schedule & Invoices
+Send `X-API-KEY: <key>`. Create keys under Settings → API keys (requires a plan with `api_access`). Responses are JSON; errors look like `{"status":"error","message":"...","code":400}`. Every call increments `tenant_usage.api_calls_this_month`, and each tenant is limited to `API_RATE_LIMIT_PER_MINUTE` requests (429 with `Retry-After` when exceeded).
 
-Rent schedules are automatically generated when a lease is activated. The system creates:
-- Monthly, quarterly, or yearly rent schedule entries
-- Each entry includes period dates, due date, and amount
-- Invoices can be generated from rent schedules
-- Payments are applied to invoices and update their status
-
-### Processing Payments
-
-As an accountant or admin:
-1. Navigate to an invoice
-2. Click **Record Payment**
-3. Enter payment details (amount, method, reference)
-4. Payment is applied and invoice status updates automatically
-
-As a tenant (via portal):
-1. Login to tenant portal
-2. Go to **Payments**
-3. Select invoice to pay
-4. Click **Pay Now** (simulated payment)
-5. Payment is recorded automatically
-
-### Maintenance Requests
-
-**Tenants can submit via portal:**
-1. Login to tenant portal
-2. Go to **Maintenance**
-3. Click **Submit Request**
-4. Fill in category, priority, title, description
-5. Upload photos if needed
-6. Submit
-
-**Staff can create internally:**
-1. Navigate to **Maintenance**
-2. Create new request
-3. Assign to vendor or staff member
-4. Create work order with costs
-5. Update status as work progresses
-
-### Reports
-
-Access reports from the **Reports** menu:
-
-- **Rent Roll**: Current tenant roster with rent amounts and status
-- **Aged Receivables**: Outstanding balances by age (0-30, 31-60, 61-90, 90+ days)
-- **Property Income/Expense**: Financial performance by property
-- **Occupancy Report**: Vacancy rates and occupied units
-- **Owner Statements**: Income and expense summaries for property owners
-
-### REST API
-
-The API requires an API key for authentication.
-
-**Get API Key:**
-1. Login as tenant_admin
-2. Go to **Settings** → **API Keys**
-3. Generate new API key
-
-**Using the API:**
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/properties` | Active properties |
+| GET | `/api/properties/{id}` | One property |
+| GET | `/api/properties/{id}/units` | Units of a property |
+| POST | `/api/leases/create` | Creates a renter and a draft lease. Add `"activate": true` to activate immediately. |
+| GET | `/api/leases/{id}/balance` | Invoiced, paid, balance and overdue |
+| POST | `/api/maintenance/create` | `property_id`, optional `unit_id`, `title`, `description`, `category`, `priority` |
 
 ```bash
-# Get properties
-curl -H "X-API-KEY: your_api_key" \
-     http://localhost/api/properties
+curl -H "X-API-KEY: demo_api_key_12345" http://localhost/api/properties
 
-# Create a lease
-curl -X POST \
-     -H "X-API-KEY: your_api_key" \
-     -H "Content-Type: application/json" \
-     -d '{
-       "property_id": 1,
-       "unit_id": 1,
-       "tenant": {
-         "name": "John Doe",
-         "email": "john@example.com",
-         "phone": "+1234567890"
-       },
-       "lease": {
-         "start_date": "2025-01-01",
-         "end_date": "2025-12-31",
-         "rent_amount": 1500,
-         "currency": "USD"
-       }
-     }' \
-     http://localhost/api/leases/create
-
-# Get lease balance
-curl -H "X-API-KEY: your_api_key" \
-     http://localhost/api/leases/1/balance
+curl -X POST -H "X-API-KEY: demo_api_key_12345" -H "Content-Type: application/json" \
+  -d '{"property_id":1,"unit_id":2,"tenant":{"name":"John Doe","email":"john@example.com","phone":"+123456"},
+       "lease":{"start_date":"2026-11-01","end_date":"2027-10-31","rent_amount":1000,"currency":"USD","billing_day_of_month":1}}' \
+  http://localhost/api/leases/create
 ```
 
-## Subscription & Quota Management
+## Scheduled jobs
 
-The system enforces subscription limits:
+| Script | When | What |
+|---|---|---|
+| `cron/generate_invoices.php` | nightly | Issue rent invoices due soon, apply late fees |
+| `cron/send_reminders.php` | daily | Expire ended leases; lease start/end reminders; late notices on days 1, 7, 14 and 30 |
+| `cron/subscription_billing.php` | daily | Invoice SaaS renewals, mark overdue SaaS invoices, move non-payers and expired trials to past_due |
+| `cron/generate_owner_statements.php` | 1st of month | Last month's statement for every owner |
+| `cron/reset_monthly_usage.php` | 1st of month | Reset monthly counters, purge old login attempts and rate-limit windows |
 
-- **Properties**: Maximum properties per tenant
-- **Units**: Maximum units per tenant
-- **Users**: Maximum staff users
-- **Storage**: File upload storage limits
-- **Maintenance Requests**: Monthly request limits
-- **API Calls**: API usage tracking
+The tenant-level jobs use each tenant's timezone to decide what "today" is.
 
-When limits are exceeded:
-- Creation of new items is blocked
-- User sees upgrade prompt
-- Tenant admin can upgrade subscription plan
-
-## Extending the System
-
-### Adding Real Payment Gateway
-
-Replace `PaymentHelper::processOnlinePayment()` with actual gateway integration:
-
-```php
-// In PaymentHelper.php
-public static function processOnlinePayment($leaseId, $amount, $currency, $invoiceId = null, $method = 'online') {
-    // Example: Stripe integration
-    \Stripe\Stripe::setApiKey($_ENV['STRIPE_SECRET_KEY']);
-
-    $charge = \Stripe\Charge::create([
-        'amount' => $amount * 100,
-        'currency' => strtolower($currency),
-        'source' => $_POST['stripeToken'],
-        'description' => "Rent payment for invoice #$invoiceId"
-    ]);
-
-    return [
-        'success' => true,
-        'transaction_reference' => $charge->id,
-        'message' => 'Payment processed successfully'
-    ];
-}
-```
-
-### Adding Real Email/SMS
-
-Replace `NotificationHelper` methods with actual service integrations (SendGrid, Twilio, etc.)
-
-### Adding Background Jobs
-
-For production, move heavy operations to background jobs:
-- Rent schedule generation
-- Invoice creation
-- Statement generation
-- Email notifications
-
-Recommended: Use a simple queue system or cron jobs
-
-## Cron Jobs
-
-Set up these cron jobs for automated tasks:
-
-```cron
-# Generate invoices for upcoming rent (daily at 1 AM)
-0 1 * * * /usr/bin/php /path/to/splashproperty/cron/generate_invoices.php
-
-# Send rent reminders (daily at 9 AM)
-0 9 * * * /usr/bin/php /path/to/splashproperty/cron/send_reminders.php
-
-# Generate monthly owner statements (1st of month at 2 AM)
-0 2 1 * * /usr/bin/php /path/to/splashproperty/cron/generate_owner_statements.php
-
-# Reset monthly usage counters (1st of month at 3 AM)
-0 3 1 * * /usr/bin/php /path/to/splashproperty/cron/reset_monthly_usage.php
-```
-
-## Testing
-
-Run the included test scripts:
+## Tests
 
 ```bash
-# Test database connection
-php tests/test_db_connection.php
-
-# Test API endpoints
-php tests/test_api_basic.php http://localhost
+php tests/run_all.php
 ```
 
-## Security Considerations
+The tests use a separate database (`DB_TEST_DATABASE`, default `<DB_DATABASE>_test`). It is dropped and rebuilt from `database.sql` on every run, so the database user needs `CREATE`/`DROP` on it. `test_api_basic.php` starts PHP's built-in server against that database automatically. The suite covers the schema, tenant isolation, quotas and read-only mode, schedule maths and the lease lifecycle, invoicing, payments, late fees and ledger balance, maintenance and work orders, login throttling and suspension, and the API including rate limiting.
 
-1. **Change Default Passwords**: Immediately change all demo passwords in production
-2. **Enable HTTPS**: Always use SSL/TLS in production
-3. **Secure .env**: Never commit `.env` to version control
-4. **Database User**: Create limited MySQL user for the application (not root)
-5. **File Permissions**: Ensure proper permissions on storage/ directories
-6. **Session Security**: Configure secure session settings in php.ini
-7. **Rate Limiting**: Implement rate limiting for API and login endpoints
-8. **Input Validation**: All user input is validated and sanitized
-9. **SQL Injection**: All queries use PDO prepared statements
-10. **XSS Protection**: All output is escaped using htmlspecialchars
+## Extending
 
-## Performance Optimization
+**Real payment gateway.** Replace the body of `PaymentHelper::processOnlinePayment()` with a call to your gateway (for example, create and confirm a Stripe PaymentIntent from a client-side token; never send raw card numbers to your server in production). Return the gateway's transaction ID as `transaction_reference`. `payInvoiceOnline()` already wraps the charge and the ledger write in one transaction with the invoice row locked. For asynchronous gateways, record the payment from a signed webhook instead.
 
-For large-scale deployments:
+**Email and SMS.** Replace `NotificationHelper::sendEmail()` and `sendSms()` with your provider (SMTP via PHPMailer, SES, SendGrid, Twilio...). For volume, put messages on a queue and send them from a worker so web requests never wait on a third-party API.
 
-1. **Database Indexing**: All foreign keys and frequently queried columns are indexed
-2. **Query Optimization**: Use EXPLAIN to analyze slow queries
-3. **Caching**: Implement Redis/Memcached for session and data caching
-4. **CDN**: Serve static assets via CDN
-5. **Database Replication**: Set up read replicas for reporting queries
-6. **Horizontal Scaling**: Run multiple app servers behind load balancer
-7. **Separate Databases**: For very large scale, separate databases per tenant
-
-## Troubleshooting
-
-### Database Connection Errors
-- Verify MySQL is running
-- Check database credentials in `.env`
-- Ensure database exists and is accessible
-
-### 500 Internal Server Error
-- Check Apache/Nginx error logs
-- Enable debug mode: `APP_DEBUG=true` in `.env`
-- Verify file permissions on storage/ directories
-
-### Routes Not Working
-- Ensure mod_rewrite is enabled (Apache)
-- Check .htaccess exists in public/
-- Verify DocumentRoot points to public/ directory
-
-### File Upload Failures
-- Check storage/uploads/ permissions (755)
-- Verify PHP upload_max_filesize and post_max_size settings
-- Check disk space
-
-## License
-
-This project is provided as-is for educational and commercial use.
-
-## Support
-
-For issues and questions:
-- Check the documentation above
-- Review the code comments in /app directory
-- Examine the database schema in database.sql
-
-## Credits
-
-Built with:
-- PHP 7.x - 8.x
-- MySQL 5.7+
-- Vanilla JavaScript
-- Custom MVC Framework
-
----
-
-**SplashProperty** - Complete Multi-Tenant Property Management System
+See [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) for the code review, testing checklist and production deployment steps.

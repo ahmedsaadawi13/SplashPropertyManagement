@@ -6,21 +6,14 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title><?= View::escape($title ?? 'Login - SplashProperty') ?></title>
-    <?= CSRF::meta() ?>
+    <title><?= View::escape(isset($title) ? $title . ' - ' : '') ?>SplashProperty</title>
     <link rel="stylesheet" href="<?= View::asset('assets/css/style.css') ?>">
 </head>
 <body class="auth-body">
-    <div class="auth-container">
-        <?php if (Session::hasFlash('success')): ?>
-            <div class="alert alert-success"><?= View::escape(Session::flash('success')) ?></div>
-        <?php endif; ?>
-
-        <?php if (Session::hasFlash('error')): ?>
-            <div class="alert alert-error"><?= View::escape(Session::flash('error')) ?></div>
-        <?php endif; ?>
-
-        <?= $content ?>
-    </div>
+<main class="auth-container">
+    <h1 class="auth-brand">SplashProperty</h1>
+    <?php View::partial('flash'); ?>
+    <?= $content ?>
+</main>
 </body>
 </html>
